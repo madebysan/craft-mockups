@@ -1,0 +1,22 @@
+{
+  "description": "Watch angles on a light studio look. The watch model includes its band, so size 1 already crops the band; pan and focus are in watch lengths from the centre of the face.",
+  "setup": {"backgroundType": "solid", "backgroundColor": "#f2f2f2", "envPreset": "studio", "envIntensity": 1, "showReflection": true, "screenGlow": 1, "frameFinish": "satin"},
+  "shots": [
+    {"name": "flat full", "size": 1.25, "fov": 20},
+    {"name": "left angle", "size": 1.22, "rotateH": -28, "rotateV": 8, "fov": 24},
+    {"name": "right angle", "size": 1.22, "rotateH": 28, "rotateV": 8, "fov": 24},
+    {"name": "left angle crop", "size": 1.6, "rotateH": -30, "rotateV": 10, "fov": 24, "blur": 1.2, "focusRange": 0.35},
+    {"name": "right angle crop", "size": 1.6, "rotateH": 30, "rotateV": 10, "fov": 24, "blur": 1.2, "focusRange": 0.35},
+    {"name": "hero", "size": 1.33, "rotateH": -34, "rotateV": 18, "roll": -12, "fov": 28},
+    {"name": "hero mirrored", "size": 1.33, "rotateH": 34, "rotateV": 18, "roll": 12, "fov": 28},
+    {"name": "low hero", "size": 1.59, "rotateH": 16, "rotateV": -30, "roll": 6, "fov": 30},
+    {"name": "floating", "size": 1.01, "rotateH": -22, "rotateV": 20, "roll": 24, "fov": 28},
+    {"name": "wide hero", "size": 0.8, "rotateH": -26, "rotateV": 12, "roll": -8, "fov": 24},
+    {"name": "detail center", "size": 1.9, "rotateH": -16, "rotateV": 10, "roll": -6, "fov": 22, "blur": 1.8, "focusRange": 0.2, "panY": 0},
+    {"name": "macro top", "size": 2.3, "rotateH": 22, "rotateV": 16, "roll": -10, "fov": 22, "blur": 2.4, "focusRange": 0.15, "panY": 0.06},
+    {"name": "macro bottom", "size": 2.3, "rotateH": -22, "rotateV": -12, "roll": 8, "fov": 22, "blur": 2.4, "focusRange": 0.15, "panY": -0.06},
+    {"name": "edge glide left", "size": 2.16, "rotateH": -42, "rotateV": 12, "roll": -8, "panX": -0.0, "panY": 0.0, "fov": 20, "blur": 1.8, "focusRange": 0.14},
+    {"name": "edge glide right", "size": 2.16, "rotateH": 42, "rotateV": 10, "roll": 8, "panX": 0.0, "panY": -0.0, "fov": 20, "blur": 1.8, "focusRange": 0.14}
+  ],
+  "video": ["macro top", "edge glide left", "macro bottom", "edge glide right", "hero", "flat full"]
+}

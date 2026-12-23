@@ -1,0 +1,27 @@
+{
+  "description": "Tablet angles on a light studio look. size = share of the frame height the tablet fills (above 1 crops in); pan and focus are in tablet lengths from the centre.",
+  "setup": {"backgroundType": "solid", "backgroundColor": "#f2f2f2", "envPreset": "studio", "envIntensity": 1, "showReflection": true, "screenGlow": 1, "frameFinish": "satin"},
+  "shots": [
+    {"name": "flat full", "size": 0.86, "fov": 20},
+    {"name": "left angle", "size": 0.84, "rotateH": -28, "rotateV": 8, "fov": 24},
+    {"name": "right angle", "size": 0.84, "rotateH": 28, "rotateV": 8, "fov": 24},
+    {"name": "left angle crop", "size": 1.45, "rotateH": -30, "rotateV": 10, "panY": 0.16, "fov": 24, "blur": 1.2, "focusRange": 0.35},
+    {"name": "right angle crop", "size": 1.45, "rotateH": 30, "rotateV": 10, "panY": 0.16, "fov": 24, "blur": 1.2, "focusRange": 0.35},
+    {"name": "hero", "size": 0.92, "rotateH": -34, "rotateV": 18, "roll": -7, "fov": 28},
+    {"name": "hero mirrored", "size": 0.92, "rotateH": 34, "rotateV": 18, "roll": 7, "fov": 28},
+    {"name": "low hero", "size": 1.1, "rotateH": 16, "rotateV": -30, "roll": 4, "panY": 0.08, "fov": 30},
+    {"name": "side profile", "size": 0.9, "rotateH": 68, "rotateV": 4, "fov": 22},
+    {"name": "floating", "size": 0.7, "rotateH": -22, "rotateV": 20, "roll": 14, "fov": 28},
+    {"name": "wide hero", "size": 0.55, "rotateH": -26, "rotateV": 12, "roll": -5, "fov": 24},
+    {"name": "detail center", "size": 1.68, "rotateH": -16, "rotateV": 10, "roll": -4, "fov": 22, "blur": 1.8, "focusRange": 0.2},
+    {"name": "macro top", "size": 2.08, "rotateH": 22, "rotateV": 16, "roll": -6, "panY": 0.3, "fov": 22, "blur": 2.4, "focusRange": 0.15},
+    {"name": "macro bottom", "size": 2.08, "rotateH": -22, "rotateV": -12, "roll": 5, "panY": -0.3, "fov": 22, "blur": 2.4, "focusRange": 0.15},
+    {"name": "top down", "size": 1.2, "rotateH": 8, "rotateV": 52, "roll": -4, "panY": -0.05, "fov": 26, "blur": 0.9, "focusRange": 0.4},
+    {"name": "edge glide left", "size": 2.16, "rotateH": -42, "rotateV": 12, "roll": -5, "panX": -0.06, "panY": 0.12, "fov": 20, "blur": 1.8, "focusRange": 0.14},
+    {"name": "edge glide right", "size": 2.16, "rotateH": 42, "rotateV": 10, "roll": 5, "panX": 0.06, "panY": -0.1, "fov": 20, "blur": 1.8, "focusRange": 0.14},
+    {"name": "low glide", "size": 1.6, "rotateH": -18, "rotateV": -32, "roll": 4, "panX": -0.05, "panY": -0.2, "fov": 22, "blur": 1.8, "focusRange": 0.14},
+    {"name": "top glide", "size": 1.6, "rotateH": 18, "rotateV": 36, "roll": -5, "panX": 0.05, "panY": 0.22, "fov": 22, "blur": 1.8, "focusRange": 0.14},
+    {"name": "edge pass", "size": 2.4, "rotateH": -50, "rotateV": -6, "roll": -8, "panX": -0.08, "panY": 0.02, "fov": 18, "blur": 2.4, "focusRange": 0.1}
+  ],
+  "video": ["macro top", "edge glide left", "left angle crop", "low glide", "edge glide right", "hero", "flat full"]
+}

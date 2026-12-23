@@ -1,0 +1,26 @@
+{
+  "description": "Laptop angles on a light studio look. size = share of the frame height the laptop's longest side fills (above 1 crops in); pan and focus are in laptop lengths from the centre (the screen sits above the centre, the keyboard below).",
+  "setup": {"backgroundType": "solid", "backgroundColor": "#f2f2f2", "envPreset": "studio", "envIntensity": 1, "showReflection": true, "screenGlow": 1, "frameFinish": "satin"},
+  "shots": [
+    {"name": "front", "size": 0.62, "rotateV": 8, "fov": 22},
+    {"name": "front high", "size": 0.6, "rotateV": 24, "fov": 24},
+    {"name": "left angle", "size": 0.62, "rotateH": -30, "rotateV": 12, "fov": 24},
+    {"name": "right angle", "size": 0.62, "rotateH": 30, "rotateV": 12, "fov": 24},
+    {"name": "hero", "size": 0.66, "rotateH": -38, "rotateV": 20, "roll": -5, "fov": 28},
+    {"name": "hero mirrored", "size": 0.66, "rotateH": 38, "rotateV": 20, "roll": 5, "fov": 28},
+    {"name": "screen full", "size": 0.95, "rotateV": 4, "panY": 0.17, "fov": 20},
+    {"name": "screen left crop", "size": 1.2, "rotateH": -28, "rotateV": 6, "panY": 0.17, "fov": 22, "blur": 0.9, "focusRange": 0.3},
+    {"name": "screen right crop", "size": 1.2, "rotateH": 28, "rotateV": 6, "panY": 0.17, "fov": 22, "blur": 0.9, "focusRange": 0.3},
+    {"name": "low angle", "size": 0.7, "rotateH": -20, "rotateV": -6, "panY": 0.05, "fov": 28},
+    {"name": "side", "size": 0.62, "rotateH": 72, "rotateV": 10, "fov": 22},
+    {"name": "top down", "size": 0.7, "rotateH": 10, "rotateV": 58, "roll": -4, "panY": -0.05, "fov": 26},
+    {"name": "wide hero", "size": 0.42, "rotateH": -28, "rotateV": 16, "fov": 24},
+    {"name": "detail screen", "size": 1.9, "rotateH": -18, "rotateV": 8, "roll": -3, "panY": 0.22, "panX": -0.1, "fov": 22, "blur": 1.8, "focusRange": 0.15},
+    {"name": "macro corner", "size": 2.4, "rotateH": 26, "rotateV": 12, "roll": 4, "panY": 0.3, "panX": 0.25, "fov": 22, "blur": 2.4, "focusRange": 0.1},
+    {"name": "keyboard glide", "size": 1.4, "rotateH": -32, "rotateV": 30, "panY": 0.05, "fov": 24, "blur": 1.5, "focusRange": 0.2, "focusY": 0.15},
+    {"name": "screen edge glide left", "size": 1.7, "rotateH": -44, "rotateV": 8, "roll": -5, "panX": -0.18, "panY": 0.2, "fov": 20, "blur": 1.5, "focusRange": 0.3},
+    {"name": "screen edge glide right", "size": 1.7, "rotateH": 44, "rotateV": 8, "roll": 5, "panX": 0.18, "panY": 0.18, "fov": 20, "blur": 1.5, "focusRange": 0.3},
+    {"name": "low screen glide", "size": 1.5, "rotateH": -16, "rotateV": -12, "roll": 3, "panY": 0.12, "fov": 22, "blur": 1.2, "focusRange": 0.3}
+  ],
+  "video": ["macro corner", "screen edge glide left", "screen left crop", "keyboard glide", "screen edge glide right", "hero", "front"]
+}
