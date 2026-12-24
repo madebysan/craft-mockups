@@ -11,7 +11,7 @@ import { effectAmount, vignetteAlpha } from '../render/finish'
 import { SceneInvalidator } from '../scene/SceneInvalidator'
 import { ExportHandler } from '../hooks/useExportPNG'
 import { useAppStore } from '../store/appStore'
-import { CAMERA } from '../utils/constants'
+import { CAMERA, PREVIEW_GRADIENT } from '../utils/constants'
 import { handleDroppedFiles } from '../utils/fileHandling'
 
 // Grey noise for the grain preview; exports add real per-pixel noise of the same strength
@@ -24,6 +24,8 @@ export function Viewport() {
   const backgroundGradient = useAppStore((s) => s.backgroundGradient)
   const backgroundImageUrl = useAppStore((s) => s.backgroundImageUrl)
   const videoUrl = useAppStore((s) => s.videoUrl)
+  const isRecording = useAppStore((s) => s.isRecording)
+  const gradient = { ...PREVIEW_GRADIENT, ...backgroundGradient }
   // Vignette and grain cover the background too, so the preview draws them over the canvas
   const vignette = useAppStore((s) => effectAmount(s, 'vignette'))
   const grain = useAppStore((s) => effectAmount(s, 'grain'))
@@ -38,7 +40,7 @@ export function Viewport() {
         }
       : backgroundType === 'gradient'
         ? {
-            backgroundImage: `linear-gradient(${backgroundGradient?.angle ?? 180}deg, ${backgroundGradient?.from ?? '#f1f1ed'}, ${backgroundGradient?.to ?? '#a9aaa6'})`,
+            backgroundImage: `linear-gradient(${gradient.angle}deg, ${gradient.from}, ${gradient.to})`,
           }
         : backgroundType === 'image' && backgroundImageUrl
           ? {
@@ -69,7 +71,8 @@ export function Viewport() {
     >
       <Canvas
         shadows
-        frameloop={videoUrl ? 'always' : 'demand'}
+        // A recording only gets a frame when one is drawn, so keep drawing while the camera rests
+        frameloop={videoUrl || isRecording ? 'always' : 'demand'}
         dpr={[1, 2]}
         camera={{
           fov: CAMERA.fov,

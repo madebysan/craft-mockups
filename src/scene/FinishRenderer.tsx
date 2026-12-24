@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import type { DepthOfFieldEffect, EffectComposer } from 'postprocessing'
 import { useAppStore } from '../store/appStore'
-import { buildComposer, editorLens, setLens } from '../render/finish'
+import { buildComposer, drawDevice, editorLens, paintRecording, setLens } from '../render/finish'
 
 /**
  * Draws the preview through the same passes as exports (src/render/finish.ts), so
@@ -17,10 +17,11 @@ export function FinishRenderer() {
     s.blurMode, s.tiltShift, s.tiltShiftPosition, s.tiltShiftAngle,
     s.sharpen, s.bloom, s.mutedEffects.join(','),
   ].join('|'))
-  const built = useRef<{ composer: EffectComposer; dof: DepthOfFieldEffect } | null>(null)
+  const built = useRef<{ composer: EffectComposer; dof: DepthOfFieldEffect; checked?: boolean } | null>(null)
 
   useEffect(() => {
-    const result = buildComposer(gl, scene, camera, useAppStore.getState(), size.height * gl.getPixelRatio())
+    const ratio = gl.getPixelRatio()
+    const result = buildComposer(gl, scene, camera, useAppStore.getState(), size.width * ratio, size.height * ratio)
     result.composer.setSize(size.width, size.height, false)
     built.current = result
     invalidate()
@@ -63,14 +64,10 @@ export function FinishRenderer() {
     const look = useAppStore.getState()
     const lens = editorLens(look, state.scene, state.camera)
     setLens(current.dof, lens.blur, lens.focusRange, lens.target, state.size.height * state.gl.getPixelRatio())
-    // Video recording captures this canvas, so it keeps the background; otherwise the
-    // viewport's CSS shows it, untouched by tone mapping, as exports paint it
-    const recording = look.isRecording || look.bulkExportProgress !== null
-    const background = state.scene.background
-    if (!recording) state.scene.background = null
-    state.gl.setClearColor(0x000000, 0)
-    current.composer.render()
-    state.scene.background = background
+    // Checking waits for the GPU, so only the first frame after a rebuild does it
+    drawDevice(state, current.composer, !current.checked)
+    current.checked = true
+    paintRecording()
   }, 1)
 
   return null

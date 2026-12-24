@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { useThree } from '@react-three/fiber'
-import { useAppStore } from '../store/appStore'
+import { useAppStore, type AppState } from '../store/appStore'
 import { CANVAS_SIZES, CAMERA_PRESETS, framePreset } from '../utils/constants'
 import { activeVideoElement } from '../scene/UniversalDeviceModel'
-import { setSceneGetter, beginFrames, renderFrame, endFrames, renderView } from '../render/finish'
+import { setSceneGetter, beginFrames, renderFrame, endFrames, renderView, holdRecording, startRecordingCanvas, stopRecordingCanvas } from '../render/finish'
 
 function getExportName() {
   const now = new Date()
@@ -12,15 +12,18 @@ function getExportName() {
   return `mockup-${date}-${time}`
 }
 
-function getExportDimensions(canvasSize: string, exportMultiplier: number, viewportSize: { width: number; height: number }) {
+const MAX_WEBP_SIZE = 16383
+
+function getExportDimensions(canvasSize: string, exportMultiplier: number, viewportSize: { width: number; height: number }, maxSize: number) {
   const preset = CANVAS_SIZES.find((s) => s.id === canvasSize)
   if (preset && preset.width > 0) {
     return { width: preset.width, height: preset.height }
   }
-  return {
-    width: viewportSize.width * exportMultiplier,
-    height: viewportSize.height * exportMultiplier,
-  }
+  const width = viewportSize.width * exportMultiplier
+  const height = viewportSize.height * exportMultiplier
+  // Past the GPU's largest texture nothing is drawn, so a huge window exports a little smaller
+  const fit = Math.min(maxSize / width, maxSize / height)
+  return fit < 1 ? { width: Math.floor(width * fit), height: Math.floor(height * fit) } : { width, height }
 }
 
 // Every image export draws through the shared renderer (src/render/finish.ts), so it
@@ -42,55 +45,146 @@ function download(blob: Blob, filename: string) {
 // Module-scoped so cancel can access it
 let activeRecorder: MediaRecorder | null = null
 let activeRecordingTimer: ReturnType<typeof setTimeout> | null = null
+let discardRecording = false
+let renderingImages = false
 
-export function cancelExport() {
+/** Exports and recordings share the 3D canvas, so a new one is ignored until the last has finished. */
+export function isExporting() {
+  return renderingImages || activeRecorder !== null
+}
+
+function showFailure(message: string, error: unknown) {
+  console.error(error)
+  useAppStore.setState({ exportError: message })
+}
+
+/** Runs an image export unless something else is exporting */
+async function exportImages(run: () => Promise<void>) {
+  if (isExporting()) return
+  renderingImages = true
+  useAppStore.setState({ exportError: null })
+  try {
+    await run()
+  } catch (error) {
+    showFailure('Export failed. Try a smaller size.', error)
+  } finally {
+    renderingImages = false
+  }
+}
+
+function stopRecorder(discard: boolean) {
   if (activeRecordingTimer) {
     clearTimeout(activeRecordingTimer)
     activeRecordingTimer = null
   }
-  if (activeRecorder && activeRecorder.state === 'recording') {
-    // Discard — remove the onstop handler so it doesn't save
-    activeRecorder.ondataavailable = null
-    activeRecorder.onstop = () => {
-      useAppStore.getState().setBulkExportProgress(null)
-    }
-    activeRecorder.stop()
-    activeRecorder = null
-  }
+  if (activeRecorder?.state !== 'recording') return
+  discardRecording = discard
+  activeRecorder.stop()
+}
+
+export function cancelExport() {
+  stopRecorder(true)
   useAppStore.getState().setBulkExportProgress(null)
 }
 
 export function stopAndSaveExport() {
-  if (activeRecordingTimer) {
-    clearTimeout(activeRecordingTimer)
-    activeRecordingTimer = null
-  }
-  if (activeRecorder && activeRecorder.state === 'recording') {
-    // Stop triggers the existing onstop which saves the file
-    activeRecorder.stop()
-    activeRecorder = null
-  }
+  stopRecorder(false)
 }
 
 const BITRATES = { max: 16_000_000, medium: 8_000_000, low: 4_000_000 }
 
-/** Records the canvas at the chosen frame rate and quality; stopping it saves a WebM and calls onSaved */
-function recordCanvas(canvas: HTMLCanvasElement, onSaved: () => void): MediaRecorder {
+/** Records the finished frames at the chosen frame rate and quality; stopping saves a WebM */
+function startRecorder(recording: Partial<AppState>): MediaRecorder | null {
   const { videoExportFps, videoExportQuality } = useAppStore.getState()
-  const recorder = new MediaRecorder(canvas.captureStream(videoExportFps), {
-    mimeType: 'video/webm;codecs=vp9',
-    videoBitsPerSecond: BITRATES[videoExportQuality],
+  const finish = () => {
+    // A recorder can also stop by itself; its timer must not end the next recording
+    if (activeRecordingTimer) clearTimeout(activeRecordingTimer)
+    activeRecordingTimer = null
+    activeRecorder = null
+    stopRecordingCanvas()
+    useAppStore.setState({ isRecording: false, bulkExportProgress: null })
+  }
+  try {
+    const recorder = new MediaRecorder(startRecordingCanvas(videoExportFps).captureStream(), {
+      mimeType: 'video/webm;codecs=vp9',
+      videoBitsPerSecond: BITRATES[videoExportQuality],
+    })
+    const chunks: Blob[] = []
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data)
+    }
+    recorder.onstop = () => {
+      finish()
+      if (discardRecording) return
+      if (chunks.length) download(new Blob(chunks, { type: 'video/webm' }), `${getExportName()}.webm`)
+      else showFailure(VIDEO_FAILED, new Error('The recording is empty'))
+    }
+    discardRecording = false
+    recorder.start()
+    activeRecorder = recorder
+    useAppStore.setState({ ...recording, exportError: null })
+    return recorder
+  } catch (error) {
+    finish()
+    showFailure(VIDEO_FAILED, error)
+    return null
+  }
+}
+
+const VIDEO_FAILED = 'Could not record video in this browser.'
+
+/** Runs `ready` once a frame from after the rewind can be drawn, or after 3 seconds without one */
+function onRewound(video: HTMLVideoElement, ready: () => void, signal: AbortSignal) {
+  const timer = setTimeout(ready, 3000)
+  signal.addEventListener('abort', () => clearTimeout(timer))
+  const check: VideoFrameRequestCallback = (_now, frame) => {
+    if (signal.aborted) return
+    // A frame ahead of the clip's position is a late one from before the rewind
+    if (video.seeking || frame.mediaTime > video.currentTime + 0.1) video.requestVideoFrameCallback(check)
+    else ready()
+  }
+  video.requestVideoFrameCallback(check)
+}
+
+/** Records the video on the device from its first frame to its last */
+function exportVideo() {
+  const video = activeVideoElement
+  const recorder = startRecorder({ bulkExportProgress: 'Recording video...' })
+  if (!recorder) return
+  if (!video) {
+    activeRecordingTimer = setTimeout(stopAndSaveExport, 5000)
+    return
+  }
+
+  holdRecording(true)
+  const done = new AbortController()
+  const { signal } = done
+  const stopAtEnd = () => {
+    holdRecording(false)
+    // Leaves time to draw the last frame
+    activeRecordingTimer = setTimeout(stopAndSaveExport, 50)
+  }
+  // The clip's own end is what counts: a slow computer plays it later than a timer expects
+  video.loop = false
+  video.addEventListener('ended', stopAtEnd, { signal })
+  video.addEventListener('error', stopAndSaveExport, { signal })
+  video.addEventListener('emptied', stopAndSaveExport, { signal })
+  // A damaged file can stall without ending
+  let lastTime = -1
+  const stalled = setInterval(() => {
+    if (!document.hidden && video.currentTime === lastTime) stopAndSaveExport()
+    lastTime = video.currentTime
+  }, 5000)
+  recorder.addEventListener('stop', () => {
+    done.abort()
+    clearInterval(stalled)
+    if (video.paused) video.play().catch(() => {})
+    video.loop = true
   })
-  const chunks: Blob[] = []
-  recorder.ondataavailable = (e) => {
-    if (e.data.size > 0) chunks.push(e.data)
-  }
-  recorder.onstop = () => {
-    download(new Blob(chunks, { type: 'video/webm' }), `${getExportName()}.webm`)
-    onSaved()
-  }
-  recorder.start()
-  return recorder
+
+  onRewound(video, () => holdRecording(false), signal)
+  video.currentTime = 0
+  video.play().catch(() => {})
 }
 
 export function ExportHandler() {
@@ -104,41 +198,26 @@ export function ExportHandler() {
   const jpegQuality = useAppStore((s) => s.jpegQuality)
   const batchExportTrigger = useAppStore((s) => s.batchExportTrigger)
   const videoExportTrigger = useAppStore((s) => s.videoExportTrigger)
-  const recorderRef = useRef<MediaRecorder | null>(null)
+  const maxSize = gl.capabilities.maxTextureSize
 
   // Single export — image or video depending on source
   useEffect(() => {
     if (exportTrigger === 0) return
 
-    const store = useAppStore.getState()
-    if (store.videoUrl) {
-      // Get duration from the active video element
-      let duration = 5000 // fallback 5 seconds
-      if (activeVideoElement && isFinite(activeVideoElement.duration)) {
-        duration = activeVideoElement.duration * 1000
-        activeVideoElement.currentTime = 0
-        activeVideoElement.play()
-      }
-
-      store.setBulkExportProgress('Recording video...')
-      const recorder = recordCanvas(gl.domElement, () => store.setBulkExportProgress(null))
-      activeRecorder = recorder
-
-      activeRecordingTimer = setTimeout(() => {
-        recorder.stop()
-        activeRecorder = null
-        activeRecordingTimer = null
-      }, duration)
-
+    if (isExporting()) return
+    if (useAppStore.getState().videoUrl) {
+      exportVideo()
       return
     }
 
     // Image export
-    const { width: targetWidth, height: targetHeight } = getExportDimensions(canvasSize, exportMultiplier, size)
+    const { width: targetWidth, height: targetHeight } = getExportDimensions(canvasSize, exportMultiplier, size, exportFormat === 'webp' ? Math.min(maxSize, MAX_WEBP_SIZE) : maxSize)
     const ext = exportFormat === 'jpeg' ? 'jpg' : exportFormat
     const quality = exportFormat === 'jpeg' ? jpegQuality : undefined
-    renderView({ width: targetWidth, height: targetHeight, format: exportFormat, quality })
-      .then((blob) => download(blob, `${getExportName()}-${targetWidth}x${targetHeight}.${ext}`))
+    exportImages(async () => {
+      const blob = await renderView({ width: targetWidth, height: targetHeight, format: exportFormat, quality })
+      download(blob, `${getExportName()}-${targetWidth}x${targetHeight}.${ext}`)
+    })
   }, [exportTrigger])
 
   // Batch export (all angle presets → zip)
@@ -149,7 +228,7 @@ export function ExportHandler() {
       const store = useAppStore.getState()
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
-      const { width: targetWidth, height: targetHeight } = getExportDimensions(store.canvasSize, store.exportMultiplier, size)
+      const { width: targetWidth, height: targetHeight } = getExportDimensions(store.canvasSize, store.exportMultiplier, size, maxSize)
       const name = getExportName()
 
       // The frame session restores the camera when it ends
@@ -168,7 +247,7 @@ export function ExportHandler() {
       download(await zip.generateAsync({ type: 'blob' }), `${name}-all-angles.zip`)
     }
 
-    doBatchExport()
+    exportImages(doBatchExport)
   }, [batchExportTrigger])
 
   // Copy to clipboard
@@ -178,9 +257,12 @@ export function ExportHandler() {
     if (copyToClipboardTrigger === 0) return
 
     const store = useAppStore.getState()
-    const { width: targetWidth, height: targetHeight } = getExportDimensions(store.canvasSize, store.exportMultiplier, size)
-    renderView({ width: targetWidth, height: targetHeight, format: 'png' })
-      .then((blob) => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]))
+    const { width: targetWidth, height: targetHeight } = getExportDimensions(store.canvasSize, store.exportMultiplier, size, maxSize)
+    let image: Blob | null = null
+    exportImages(async () => {
+      image = await renderView({ width: targetWidth, height: targetHeight, format: 'png' })
+    })
+      .then(() => image && navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]))
       .catch(() => {
         // Fallback: silently fail if clipboard API not available
       })
@@ -193,18 +275,14 @@ export function ExportHandler() {
     const store = useAppStore.getState()
 
     // Toggle: if already recording, stop and process
-    if (recorderRef.current && recorderRef.current.state === 'recording') {
+    if (store.isRecording) {
       store.setBulkExportProgress('Processing video...')
       store.setIsRecording(false)
-      recorderRef.current.stop()
+      stopAndSaveExport()
       return
     }
 
-    recorderRef.current = recordCanvas(gl.domElement, () => {
-      recorderRef.current = null
-      useAppStore.setState({ isRecording: false, bulkExportProgress: null })
-    })
-    store.setIsRecording(true)
+    if (!isExporting()) startRecorder({ isRecording: true })
   }, [videoExportTrigger])
 
   return null

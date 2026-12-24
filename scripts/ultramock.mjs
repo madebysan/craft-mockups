@@ -93,6 +93,17 @@ function unsupported(state) {
   return found
 }
 
+// Shots are looked up by name, ignoring case, so a repeated name gets a number
+function uniqueNames() {
+  const used = new Set()
+  return (name) => {
+    let unique = name
+    for (let i = 2; used.has(unique.toLowerCase()); i++) unique = `${name} ${i}`
+    used.add(unique.toLowerCase())
+    return unique
+  }
+}
+
 /** Builds a Craft angle set: one shot per scene, plus one per keyframe for the timeline. */
 export function toCraftSet(project) {
   const scenes = project.payload?.timeline?.scenes ?? []
@@ -118,12 +129,15 @@ export function toCraftSet(project) {
   const shots = []
   const timeline = []
   const notes = new Set()
-  for (const scene of scenes) {
-    const name = scene.name || `shot ${shots.length + 1}`
+  const uniqueName = uniqueNames()
+  // Scenes claim their names before keyframes do, so "Shot key 1" can also be a scene
+  const sceneNames = scenes.map((scene) => scene.name && uniqueName(scene.name))
+  for (const [index, scene] of scenes.entries()) {
+    const name = sceneNames[index] || uniqueName(`shot ${shots.length + 1}`)
     shots.push(shotFrom(name, scene.baseState ?? {}))
     unsupported(scene.baseState ?? {}).forEach((n) => notes.add(n))
     const keys = (scene.keyframes ?? []).map((kf, i) => {
-      const shotName = `${name} key ${i + 1}`
+      const shotName = uniqueName(`${name} key ${i + 1}`)
       shots.push(shotFrom(shotName, { ...scene.baseState, ...kf.state }))
       unsupported({ ...scene.baseState, ...kf.state }).forEach((n) => notes.add(n))
       return { t: kf.t, shot: shotName, out: kf.outEasing ?? [0, 0], in: kf.inEasing ?? [1, 1] }
@@ -136,7 +150,7 @@ export function toCraftSet(project) {
     description: `Converted from the Ultramock project "${project.name}" (${project.id}) for a side-by-side comparison.`,
     setup,
     shots,
-    video: scenes.map((s) => s.name),
+    video: timeline.map((s) => s.scene),
     timeline,
     unsupported: [...notes],
   }

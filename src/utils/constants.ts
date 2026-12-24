@@ -464,6 +464,9 @@ export const GRADIENT_PRESETS: GradientPreset[] = [
   { id: 'cloud', name: 'Cloud', from: '#e0e8f0', to: '#c8d8e8', angle: 180 },
 ]
 
+// What the preview shows, and exports paint, while no gradient is set
+export const PREVIEW_GRADIENT = { from: '#f1f1ed', to: '#a9aaa6', angle: 180 }
+
 // =============================================================
 // Built-in Background Images
 // =============================================================

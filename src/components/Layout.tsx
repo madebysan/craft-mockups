@@ -41,7 +41,8 @@ export function Layout() {
         return
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === 'e' || e.key === 'E') triggerExport()
+      // One export per press, and none behind an open dialog
+      if ((e.key === 'e' || e.key === 'E') && !e.repeat && !document.querySelector('[aria-modal="true"]')) triggerExport()
       if (e.key === 'r' || e.key === 'R') triggerResetCamera()
       if (e.key === 's' || e.key === 'S') shuffleAll()
       // Arrow keys belong to a focused slider first
