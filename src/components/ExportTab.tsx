@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Check, Copy, Download, FolderArchive, RotateCcw, Square, Video } from 'lucide-react'
 import { DEFAULT_SCENE_SETTINGS, useAppStore } from '../store/appStore'
 import { CANVAS_SIZES } from '../utils/constants'
-import { cancelExport, stopAndSaveExport } from '../hooks/useExportPNG'
+import { cancelExport, isExporting, stopAndSaveExport } from '../hooks/useExportPNG'
 import { Group, IconButton, SelectRow, SliderRow } from './controls'
 import { toOptions } from '../utils/options'
 
@@ -61,6 +61,7 @@ export function ExportFooter() {
   const resetToDefaults = useAppStore((s) => s.resetToDefaults)
   const progress = useAppStore((s) => s.bulkExportProgress)
   const isRecording = useAppStore((s) => s.isRecording)
+  const error = useAppStore((s) => s.exportError)
   const changed = useAppStore((s) => RESETTABLE.some((key) => JSON.stringify(s[key]) !== JSON.stringify(DEFAULT_SCENE_SETTINGS[key])))
   const [copied, setCopied] = useState(false)
 
@@ -86,12 +87,14 @@ export function ExportFooter() {
   }
 
   return (
-    <div className="craft-panel-foot">
+    <div className={error ? 'craft-panel-foot !flex-wrap' : 'craft-panel-foot'}>
+      {error && <p className="craft-meta w-full" role="status">{error}</p>}
       <IconButton label="Reset everything" icon={RotateCcw} onClick={resetToDefaults} disabled={!changed} className="craft-icon-filled" />
       <IconButton
         label={copied ? 'Copied' : 'Copy image'}
         icon={copied ? Check : Copy}
         onClick={() => {
+          if (isExporting()) return
           triggerCopyToClipboard()
           setCopied(true)
           window.setTimeout(() => setCopied(false), 1500)

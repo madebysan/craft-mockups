@@ -83,7 +83,7 @@ const CAMERA_KEYS = ['cameraPreset', 'cameraZoom', 'cameraRotateH', 'cameraRotat
 
 const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
-  '.gif': 'image/gif', '.avif': 'image/avif', '.heic': 'image/heic',
+  '.gif': 'image/gif', '.avif': 'image/avif',
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
 }
 
@@ -229,9 +229,9 @@ async function prepareShots(values, page, timeout) {
   return { set, names: loaded.screenshots, look }
 }
 
-function contactSheet(files, outDir) {
+async function contactSheet(files, outDir) {
   if (files.length < 2) return null
-  const sheet = path.join(outDir, 'contact-sheet.jpg')
+  const sheet = await uniquePath(path.join(outDir, 'contact-sheet.jpg'))
   const font = '/System/Library/Fonts/Helvetica.ttc'
   const result = spawnSync('magick', [
     'montage', '-label', '%t', ...files, '-tile', '5x', '-geometry', '480x270+8+8', '-background', '#1c1c1c',
@@ -276,7 +276,7 @@ async function renderShots(values, page, timeout) {
       files.push(file)
     }
   }
-  return { set: set.name, files, contactSheet: contactSheet(files, outDir) }
+  return { set: set.name, files, contactSheet: await contactSheet(files, outDir) }
 }
 
 // Camera values a glide interpolates, with the defaults the renderer uses
@@ -404,7 +404,8 @@ async function capture(url, values, timeout) {
     const page = await context.newPage()
     page.setDefaultTimeout(timeout)
     await page.goto(url, { waitUntil: 'networkidle' }).catch(() => page.goto(url, { waitUntil: 'load' }))
-    await page.addStyleTag({ content: '::-webkit-scrollbar { display: none !important }' })
+    // A strict site policy can refuse this; at worst a scrollbar shows
+    await page.addStyleTag({ content: '::-webkit-scrollbar { display: none !important }' }).catch(() => {})
     await page.waitForTimeout(Number(values.wait ?? 2500))
     const outDir = path.resolve(values.out ?? 'craft-out')
     await fs.mkdir(outDir, { recursive: true })
@@ -441,7 +442,7 @@ async function compare(values) {
   const result = { pairs: pairs.map(([u]) => shotKey(u)), files: [] }
 
   if (pairs.length) {
-    const sheet = path.join(outDir, 'stills-side-by-side.jpg')
+    const sheet = await uniquePath(path.join(outDir, 'stills-side-by-side.jpg'))
     run('magick', ['montage', ...pairs.flatMap(([u, c]) => ['-label', `Ultramock: ${shotKey(u)}`, u, '-label', `Craft: ${shotKey(c)}`, c]),
       '-tile', '2x', '-geometry', '1280x720+10+10', '-font', LABEL_FONT, '-pointsize', '26',
       '-background', '#1c1c1c', '-fill', '#e8e8e8', sheet])
@@ -455,7 +456,7 @@ async function compare(values) {
     for (const name of ['Ultramock', 'Craft']) {
       run('magick', ['-background', '#000000a0', '-fill', 'white', '-font', LABEL_FONT, '-pointsize', '34', `label: ${name} `, path.join(labels, `${name}.png`)])
     }
-    const video = path.join(outDir, 'side-by-side.mp4')
+    const video = await uniquePath(path.join(outDir, 'side-by-side.mp4'))
     run('ffmpeg', ['-v', 'error', '-y', '-i', umVideo, '-i', crVideo, '-i', path.join(labels, 'Ultramock.png'), '-i', path.join(labels, 'Craft.png'),
       '-filter_complex', '[0:v]scale=1920:1080,fps=60[a];[1:v]scale=1920:1080,fps=60[b];[a][2:v]overlay=24:24[a2];[b][3:v]overlay=24:24[b2];[a2][b2]hstack=inputs=2[v]',
       '-map', '[v]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', video])
@@ -473,7 +474,7 @@ async function compare(values) {
       run('magick', [...frames, '+append', row])
       rows.push(row)
     }
-    const sheet = path.join(outDir, 'video-frames.jpg')
+    const sheet = await uniquePath(path.join(outDir, 'video-frames.jpg'))
     run('magick', ['-font', LABEL_FONT, '-pointsize', '24', '-fill', 'white', '-background', '#1c1c1c',
       '(', `label:Ultramock: ${path.basename(umVideo)}`, rows[0], '-append', ')',
       '(', `label:Craft: ${path.basename(crVideo)}`, rows[1], '-append', ')', '-append', sheet])
@@ -488,7 +489,19 @@ async function exportOnce(page, kind, destination, timeout) {
   const downloadPromise = page.waitForEvent('download', { timeout: timeout * 4 })
   const { videoDurationMs } = await page.evaluate((k) => window.craft.startExport(k), kind)
   if (videoDurationMs) log(`recording ${(videoDurationMs / 1000).toFixed(1)} s of video in real time`)
-  const download = await downloadPromise
+  // The app shows why an export failed instead of sending a file
+  const failed = page.evaluate(async () => {
+    for (;;) {
+      const { exportError, busy } = await window.craft.status()
+      if (exportError || !busy) return exportError
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }).then((message) => {
+    if (message) throw new Error(message)
+    return downloadPromise
+  })
+  failed.catch(() => {}) // the page can also close while this is still watching
+  const download = await Promise.race([downloadPromise, failed])
   const ext = path.extname(download.suggestedFilename())
   const file = await uniquePath(`${destination}${ext}`)
   await download.saveAs(file)
@@ -589,14 +602,15 @@ async function main() {
   if (command === 'from-ultramock') {
     if (!positionals[1]) fail('from-ultramock needs the saved project file')
     const set = toCraftSet(parseProject(await fs.readFile(positionals[1], 'utf8')))
-    if (values.out) {
-      await fs.mkdir(path.dirname(path.resolve(values.out)), { recursive: true })
-      await fs.writeFile(path.resolve(values.out), `${JSON.stringify(set, null, 1)}\n`)
-      log(`saved ${values.out}`)
+    const file = values.out ? await uniquePath(path.resolve(values.out)) : null
+    if (file) {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, `${JSON.stringify(set, null, 1)}\n`)
+      log(`saved ${file}`)
     }
     const summary = { device: set.setup.deviceId, shots: set.video, keyframeShots: set.shots.length - set.video.length,
-      seconds: timelineSeconds(set.timeline), unsupported: set.unsupported }
-    process.stdout.write(`${JSON.stringify(values.out ? summary : set, null, 2)}\n`)
+      seconds: timelineSeconds(set.timeline), unsupported: set.unsupported, files: [file] }
+    process.stdout.write(`${JSON.stringify(file ? summary : set, null, 2)}\n`)
     return
   }
   if (command === 'compare') {
@@ -642,4 +656,5 @@ async function main() {
   }
 }
 
-main().catch((error) => fail(error.message))
+// Errors from inside the page arrive with Playwright's prefix and a stack
+main().catch((error) => fail(error.message.replace(/^page\.evaluate: (Error: )?/, '').replace(/\n {4}at .*/s, '')))

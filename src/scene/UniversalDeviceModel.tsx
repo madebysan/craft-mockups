@@ -13,6 +13,20 @@ const TARGET_HEIGHT = 7.5
 // Store video element globally so export can access it
 export let activeVideoElement: HTMLVideoElement | null = null
 
+function applyFlip(tex: THREE.Texture, { flipH, flipV }: { flipH: boolean; flipV: boolean }) {
+  tex.repeat.set(flipH ? -1 : 1, flipV ? -1 : 1)
+  tex.offset.set(flipH ? 1 : 0, flipV ? 1 : 0)
+}
+
+/** Resolves once the video has moved, or after a while if it can't. */
+function seek(video: HTMLVideoElement, seconds: number) {
+  return new Promise<void>((resolve) => {
+    video.addEventListener('seeked', () => resolve(), { once: true })
+    window.setTimeout(resolve, 3000)
+    video.currentTime = seconds
+  })
+}
+
 // =====================================================
 // Hooks (material names come from manifest, not constants)
 // =====================================================
@@ -47,13 +61,16 @@ function useScreenMaterial() {
     video.muted = true
     video.playsInline = true
 
-    video.addEventListener('canplay', () => {
+    let removed = false
+    const show = () => {
+      if (removed) return
       video.play()
       const tex = new THREE.VideoTexture(video)
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = anisotropy
       tex.wrapS = THREE.RepeatWrapping
       tex.wrapT = THREE.RepeatWrapping
+      applyFlip(tex, useAppStore.getState())
       videoTexRef.current = tex
       activeVideoElement = video
 
@@ -67,9 +84,15 @@ function useScreenMaterial() {
       })
       patchScreenTone(mat)
       setVideoMaterial(mat)
+    }
+    video.addEventListener('canplay', () => {
+      // Some recorders store no length. Jumping past the end makes the browser work it out.
+      if (video.duration === Infinity) seek(video, 1e9).then(() => seek(video, 0)).then(show)
+      else show()
     }, { once: true })
 
     return () => {
+      removed = true
       video.pause()
       video.src = ''
       activeVideoElement = null
@@ -78,10 +101,7 @@ function useScreenMaterial() {
   }, [videoUrl, anisotropy])
 
   useEffect(() => {
-    if (videoTexRef.current) {
-      videoTexRef.current.repeat.set(flipH ? -1 : 1, flipV ? -1 : 1)
-      videoTexRef.current.offset.set(flipH ? 1 : 0, flipV ? 1 : 0)
-    }
+    if (videoTexRef.current) applyFlip(videoTexRef.current, { flipH, flipV })
   }, [flipH, flipV])
 
   const imageMatRef = useRef<{ mat: THREE.MeshStandardMaterial; tex: THREE.Texture } | null>(null)
@@ -103,8 +123,7 @@ function useScreenMaterial() {
     tex.anisotropy = anisotropy
     tex.wrapS = THREE.RepeatWrapping
     tex.wrapT = THREE.RepeatWrapping
-    tex.repeat.set(flipH ? -1 : 1, flipV ? -1 : 1)
-    tex.offset.set(flipH ? 1 : 0, flipV ? 1 : 0)
+    applyFlip(tex, { flipH, flipV })
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
       // Screen glow lights the screen from within, so it reads as a lit display, not a print

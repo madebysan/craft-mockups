@@ -134,6 +134,7 @@ export interface AppState {
   setVideoExportQuality: (q: 'max' | 'medium' | 'low') => void
   bulkExportProgress: string | null
   setBulkExportProgress: (msg: string | null) => void
+  exportError: string | null // why the last export failed; cleared when the next one starts
 
   // Camera
   resetCameraTrigger: number
@@ -286,7 +287,9 @@ export const useAppStore = create<AppState>((set) => ({
       const removed = state.screenshots[index]
       if (removed) URL.revokeObjectURL(removed.url)
       const newScreenshots = state.screenshots.filter((_, i) => i !== index)
-      const newIndex = Math.min(state.activeScreenshotIndex, newScreenshots.length - 1)
+      // Removing an earlier screenshot moves the active one down a place
+      const kept = index < state.activeScreenshotIndex ? state.activeScreenshotIndex - 1 : state.activeScreenshotIndex
+      const newIndex = Math.min(kept, newScreenshots.length - 1)
       const active = newScreenshots[newIndex]
       return {
         screenshots: newScreenshots,
@@ -427,6 +430,7 @@ export const useAppStore = create<AppState>((set) => ({
   setVideoExportQuality: (q) => set({ videoExportQuality: q }),
   bulkExportProgress: null,
   setBulkExportProgress: (msg) => set({ bulkExportProgress: msg }),
+  exportError: null,
 
   // Camera. Moving any camera control leaves the chosen angle.
   resetCameraTrigger: 0,
@@ -487,8 +491,6 @@ export const useAppStore = create<AppState>((set) => ({
         batchExportTrigger: state.batchExportTrigger,
         videoExportTrigger: state.videoExportTrigger,
         copyToClipboardTrigger: state.copyToClipboardTrigger,
-        isRecording: false,
-        bulkExportProgress: null,
       }
     }),
 }))

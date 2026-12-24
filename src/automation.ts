@@ -56,6 +56,38 @@ function toFile({ name, type, base64 }: MediaFile): File {
   return new File([bytes], name, { type })
 }
 
+const READ_TIMEOUT_MS = 60_000
+
+const unreadable = (file: File) => new Error(`Could not read ${file.name}`)
+
+// Three draws a blank or half screen for an image that doesn't fully decode, so check first.
+// Decoding to a bitmap is stricter than an <img>, which also loads damaged files.
+async function checkImage(file: File) {
+  const bitmap = await createImageBitmap(file).catch(() => { throw unreadable(file) })
+  bitmap.close()
+}
+
+async function checkVideo(file: File) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const video = document.createElement('video')
+  const url = URL.createObjectURL(file)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // A recording with sound but an unsupported picture still plays, with no size
+      video.oncanplay = () => (video.videoWidth ? resolve() : reject(unreadable(file)))
+      video.onerror = () => reject(unreadable(file))
+      timer = setTimeout(() => reject(unreadable(file)), READ_TIMEOUT_MS)
+      video.preload = 'auto'
+      video.src = url
+    })
+  } finally {
+    clearTimeout(timer)
+    video.oncanplay = video.onerror = null
+    video.removeAttribute('src')
+    URL.revokeObjectURL(url)
+  }
+}
+
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 
 const isNumber = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
@@ -161,11 +193,14 @@ function resetSetup() {
   markChanged()
 }
 
-function loadMedia(files: MediaFile[]) {
+/** Rejects, leaving the scene as it was, if the browser can't read one of the files. */
+async function loadMedia(media: MediaFile[]) {
+  const files = media.map(toFile)
+  for (const file of files) await (file.type.startsWith('video/') ? checkVideo(file) : checkImage(file))
   const state = useAppStore.getState()
   state.clearVideo()
   state.clearAllScreenshots()
-  handleDroppedFiles(files.map(toFile))
+  handleDroppedFiles(files)
   markChanged()
   const after = useAppStore.getState()
   return { video: !!after.videoUrl, screenshots: after.screenshots.map((s) => s.name) }
@@ -178,16 +213,21 @@ function selectScreenshot(index: number) {
   markChanged()
 }
 
-function setBackgroundImage(file: MediaFile) {
-  useAppStore.getState().setBackgroundImage(toFile(file))
+async function setBackgroundImage(media: MediaFile) {
+  const file = toFile(media)
+  await checkImage(file)
+  useAppStore.getState().setBackgroundImage(file)
   markChanged()
 }
 
-function status() {
+async function status() {
+  // Imported late: the scene module starts loading the default model as soon as it's evaluated
+  const { isExporting } = await import('./hooks/useExportPNG')
   const state = useAppStore.getState()
   return {
     pendingLoads,
-    busy: !!state.bulkExportProgress || state.isRecording,
+    busy: isExporting(),
+    exportError: state.exportError,
     video: !!state.videoUrl,
     image: !!state.imageUrl,
     screenshots: state.screenshots.map((s) => s.name),
@@ -195,9 +235,11 @@ function status() {
   }
 }
 
-/** Resolves once nothing is loading, the camera has finished moving and a few frames have drawn. */
+/** Resolves once nothing is loading, a video can play, the camera has finished moving and a few frames have drawn. */
 async function waitUntilReady(timeoutMs = 60_000) {
   const deadline = performance.now() + timeoutMs
+  // Imported late: the scene module starts loading the default model as soon as it's evaluated
+  const scene = await import('./scene/UniversalDeviceModel')
   let quietFrames = 0
   while (quietFrames < 5) {
     if (performance.now() > deadline) {
@@ -205,22 +247,33 @@ async function waitUntilReady(timeoutMs = 60_000) {
     }
     await nextFrame()
     const settling = performance.now() - lastChangeAt < CAMERA.animationDuration + 150
-    quietFrames = pendingLoads === 0 && !settling ? quietFrames + 1 : 0
+    // Videos don't go through three's loading manager
+    const videoPending = !!useAppStore.getState().videoUrl && !scene.activeVideoElement
+    quietFrames = pendingLoads === 0 && !videoPending && !settling ? quietFrames + 1 : 0
   }
 }
 
+let starting = false
+
 /** Starts an export; the file arrives as a browser download. */
 async function startExport(kind: ExportKind) {
-  const state = useAppStore.getState()
-  if (state.bulkExportProgress || state.isRecording) throw new Error('Another export is still running')
-  if (kind === 'video') {
-    if (!state.videoUrl) throw new Error('Video export needs a video loaded')
-    state.triggerExport()
-  } else if (kind === 'image') {
-    if (state.videoUrl) throw new Error('A video is loaded; use the video export')
-    state.triggerExport()
-  } else {
-    state.triggerBatchExport()
+  if (starting) throw new Error('Another export is still running')
+  starting = true
+  try {
+    if ((await status()).busy) throw new Error('Another export is still running')
+    const state = useAppStore.getState()
+    if (kind === 'video') {
+      if (!state.videoUrl) throw new Error('Video export needs a video loaded')
+      state.triggerExport()
+    } else if (kind === 'image') {
+      if (state.videoUrl) throw new Error('A video is loaded; use the video export')
+      state.triggerExport()
+    } else {
+      state.triggerBatchExport()
+    }
+    await nextFrame() // the export starts in an effect
+  } finally {
+    starting = false
   }
   return { videoDurationMs: kind === 'video' ? await videoDurationMs() : 0 }
 }

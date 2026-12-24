@@ -8,10 +8,10 @@ import * as THREE from 'three'
 import type { RootState } from '@react-three/fiber'
 import {
   EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, ToneMappingEffect, ToneMappingMode,
-  BloomEffect, TiltShiftEffect, Effect, EffectAttribute, KernelSize,
+  BloomEffect, TiltShiftEffect, CopyPass, Effect, EffectAttribute, KernelSize,
 } from 'postprocessing'
 import { useAppStore, type AppState } from '../store/appStore'
-import { FRAMING_FOV } from '../utils/constants'
+import { FRAMING_FOV, PREVIEW_GRADIENT } from '../utils/constants'
 
 // The device model is scaled so its longest side is this long (UniversalDeviceModel)
 export const DEVICE_LENGTH = 7.5
@@ -76,16 +76,29 @@ class SharpenEffect extends Effect {
   }
 }
 
+// The largest buffer worth asking a GPU for; some refuse smaller ones, which renderPasses handles
+const MAX_BUFFER_BYTES = 2 ** 31
+const BYTES_PER_PIXEL = 8 // half-float RGBA
+
+const fewerSamples = (samples: number) => (samples > 2 ? Math.floor(samples / 2) : 0)
+
+/** The smoothest multisampling whose buffer can fit at this size. */
+function samplesFor(maxSamples: number, width: number, height: number) {
+  let samples = Math.min(8, maxSamples)
+  while (samples > 0 && width * height * BYTES_PER_PIXEL * samples > MAX_BUFFER_BYTES) samples = fewerSamples(samples)
+  return samples
+}
+
 /**
  * The GPU passes for a look. Half-float keeps highlights above 1 for the tone mapping;
  * Neutral keeps screen colours true where the old Cineon greyed out whites.
  */
-export function buildComposer(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, look: AppState, height: number) {
+export function buildComposer(gl: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, look: AppState, width: number, height: number) {
   // Multisampling: the canvas's own antialiasing doesn't reach these off-screen passes,
   // and without it every edge stair-steps
   const composer = new EffectComposer(gl, {
     frameBufferType: THREE.HalfFloatType,
-    multisampling: Math.min(8, gl.capabilities.maxSamples),
+    multisampling: samplesFor(gl.capabilities.maxSamples, width, height),
   })
   const dof = new DepthOfFieldEffect(camera, { bokehScale: 0, focusRange: 2, resolutionScale: 0.75 })
   composer.addPass(new RenderPass(scene, camera))
@@ -111,6 +124,78 @@ export function buildComposer(gl: THREE.WebGLRenderer, scene: THREE.Scene, camer
   const sharpen = effectAmount(look, 'sharpen')
   if (sharpen > 0) composer.addPass(new EffectPass(camera, new SharpenEffect(sharpen, height / 1080)))
   return { composer, dof }
+}
+
+/** True when the browser gave the 3D canvas fewer pixels than asked; it then shows only a corner of the frame. */
+function isCanvasClipped({ domElement, getContext }: THREE.WebGLRenderer) {
+  const gl = getContext()
+  return gl.drawingBufferWidth < domElement.width || gl.drawingBufferHeight < domElement.height
+}
+
+/**
+ * Browsers cap the 3D canvas (Chrome at 33 million pixels, less than a 2560 x 1440 window at
+ * 4x), so a larger frame can't be shown on it whole. The last pass then draws into a buffer of
+ * its own instead, and paint() takes it through the canvas in strips that do fit.
+ */
+function drawInStrips(composer: EffectComposer, width: number, height: number) {
+  const renderer = composer.getRenderer()
+  const { drawingBufferWidth, drawingBufferHeight } = renderer.getContext()
+  // Browser zoom makes the window's size a fraction
+  width = Math.floor(width)
+  height = Math.floor(height)
+  const rows = Math.max(1, Math.floor((drawingBufferWidth * drawingBufferHeight) / width))
+  const frame = new THREE.WebGLRenderTarget(width, height, { depthBuffer: false, colorSpace: THREE.SRGBColorSpace })
+  const last = composer.passes[composer.passes.length - 1]
+  const render = last.render.bind(last)
+  last.renderToScreen = false
+  last.render = (gl, input, _output, ...rest) => render(gl, input, frame, ...rest)
+  const copy = new CopyPass()
+  copy.renderToScreen = true
+  return {
+    paint(ctx: CanvasRenderingContext2D) {
+      for (let y = 0; y < height; y += rows) {
+        const strip = Math.min(rows, height - y)
+        renderer.setSize(width, strip, false)
+        if (isCanvasClipped(renderer)) throw new Error(`The 3D canvas cannot show a ${width} x ${strip} strip`)
+        renderer.setViewport(0, y + strip - height, width, height)
+        copy.render(renderer, frame, null)
+        ctx.drawImage(renderer.domElement, 0, y)
+      }
+      // The canvas is on screen: leave the whole frame on it, smaller, instead of the last strip
+      const scale = Math.sqrt(rows / height)
+      renderer.setSize(Math.floor(width * scale), Math.floor(height * scale), false)
+      copy.render(renderer, frame, null)
+    },
+    dispose() {
+      frame.dispose()
+      copy.dispose()
+    },
+  }
+}
+
+/**
+ * Draws the passes and returns whether the frame is really there. A GPU that refuses a
+ * buffer drops every draw into it without failing, so `check` looks for that and tries
+ * again with less multisampling, each time freeing the buffers that didn't fit.
+ */
+function renderPasses(composer: EffectComposer, check = true): boolean {
+  const renderer = composer.getRenderer()
+  const gl = renderer.getContext()
+  if (check) while (gl.getError() !== gl.NO_ERROR) { /* forget errors from earlier draws */ }
+  for (;;) {
+    // Glass is drawn from its own buffer, always with 4 samples: shrink it along with the rest
+    renderer.transmissionResolutionScale = composer.multisampling < 4 ? 0.5 : 1
+    composer.render()
+    if (!check) return true
+    let dropped = false
+    for (let error = gl.getError(); error !== gl.NO_ERROR; error = gl.getError()) {
+      if (error === gl.OUT_OF_MEMORY || error === gl.INVALID_FRAMEBUFFER_OPERATION) dropped = true
+    }
+    if (gl.isContextLost()) return false
+    if (!dropped) return true
+    if (composer.multisampling === 0) return false
+    composer.multisampling = fewerSamples(composer.multisampling)
+  }
 }
 
 /** Where a ray first hits the device: what lens blur keeps sharp. */
@@ -217,6 +302,7 @@ interface FrameSession {
   look: AppState
   composer: EffectComposer
   dof: DepthOfFieldEffect
+  strips: ReturnType<typeof drawInStrips> | null // set when the frame is too large for the 3D canvas
   flat: HTMLCanvasElement
   grainNoise: Float32Array | null
 }
@@ -238,18 +324,19 @@ export function beginFrames(width: number, height: number) {
     pixelRatio: root.gl.getPixelRatio(),
     frameloop: root.frameloop,
   }
-  root.setFrameloop('never')
   const look = useAppStore.getState()
-  const { composer, dof } = buildComposer(root.gl, root.scene, camera, look, height)
+  const { composer, dof } = buildComposer(root.gl, root.scene, camera, look, width, height)
+  root.setFrameloop('never')
   root.gl.setPixelRatio(1)
   composer.setSize(width, height, false)
+  const strips = isCanvasClipped(root.gl) ? drawInStrips(composer, width, height) : null
   camera.aspect = width / height
   camera.updateProjectionMatrix()
   const flat = document.createElement('canvas')
   flat.width = width
   flat.height = height
   session = {
-    root, width, height, saved, look, composer, dof, flat,
+    root, width, height, saved, look, composer, dof, strips, flat,
     grainNoise: effectAmount(look, 'grain') > 0 ? grainNoise() : null,
   }
 }
@@ -260,7 +347,7 @@ export function beginFrames(width: number, height: number) {
  */
 export function renderFrame(shot: Shot | null, { format = 'png', quality = 0.92 }: Partial<FrameOptions> = {}) {
   if (!session) throw new Error('Call beginFrames first')
-  const { root, composer, dof, look, width, height } = session
+  const { root, composer, dof, strips, look, width, height } = session
   const camera = root.camera as THREE.PerspectiveCamera
   if (shot) {
     const pose = shotPose(shot)
@@ -280,34 +367,82 @@ export function renderFrame(shot: Shot | null, { format = 'png', quality = 0.92 
     setLens(dof, lens.blur, lens.focusRange, lens.target, height)
   }
 
-  // The device renders on a clear background and the real one is painted behind it:
-  // tone mapping would otherwise shift the background colour
+  if (!drawDevice(root, composer)) throw new Error(`The GPU could not draw a ${width} x ${height} frame`)
+
+  const ctx = session.flat.getContext('2d')!
+  // A shot has its own camera, so only the editor's view is matched to the preview window
+  paintFrame(ctx, root, look, width, height, shot ? { width, height } : root.size, () => {
+    if (strips) strips.paint(ctx)
+    else ctx.drawImage(root.gl.domElement, 0, 0, width, height)
+  })
+  if (session.grainNoise) paintGrain(ctx, width, height, effectAmount(look, 'grain'), session.grainNoise)
+  const mime = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png'
+  const data = session.flat.toDataURL(mime, quality).split(',')[1]
+  // The browser returns nothing for a picture too large to encode
+  if (!data) throw new Error(`The browser could not save a ${width} x ${height} image`)
+  return data
+}
+
+/**
+ * The device renders on a clear background and the real one is painted behind it:
+ * tone mapping would otherwise shift the background colour.
+ */
+export function drawDevice(root: RootState, composer: EffectComposer, check?: boolean) {
   const background = root.scene.background
   root.scene.background = null
   // The pass clears with whatever colour the last draw left set
   root.gl.setClearColor(0x000000, 0)
-  composer.render()
-  root.scene.background = background
-
-  const ctx = session.flat.getContext('2d')!
-  ctx.clearRect(0, 0, width, height)
-  if (look.backgroundType !== 'transparent') {
-    if (background instanceof THREE.Color) {
-      ctx.fillStyle = `#${background.getHexString()}`
-      ctx.fillRect(0, 0, width, height)
-    } else if (background instanceof THREE.Texture && background.image) {
-      // three stretches a background texture over the whole frame
-      ctx.drawImage(background.image as CanvasImageSource, 0, 0, width, height)
-    }
+  try {
+    return renderPasses(composer, check)
+  } finally {
+    root.scene.background = background
   }
-  ctx.drawImage(root.gl.domElement, 0, 0, width, height)
-  paintFinish(ctx, width, height, effectAmount(look, 'vignette'), effectAmount(look, 'grain'), session.grainNoise)
-  const mime = format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png'
-  return session.flat.toDataURL(mime, quality).split(',')[1]
+}
+
+/** The background, the device and the vignette over both. */
+function paintFrame(ctx: CanvasRenderingContext2D, root: RootState, look: AppState, width: number, height: number, view: { width: number; height: number }, paintDevice: () => void) {
+  ctx.clearRect(0, 0, width, height)
+  if (look.backgroundType !== 'transparent') paintBackground(ctx, root.scene.background, look, width, height, view)
+  paintDevice()
+  paintVignette(ctx, width, height, effectAmount(look, 'vignette'))
+}
+
+/**
+ * The background as the viewport's CSS shows it. There it covers the whole window, and a fixed
+ * export size is a centred, full-height part of that window, so it gets that part of the background.
+ */
+function paintBackground(ctx: CanvasRenderingContext2D, background: THREE.Scene['background'], look: AppState, width: number, height: number, view: { width: number; height: number }) {
+  const w = (view.width * height) / view.height // the window's width at this scale
+  const picture = background instanceof THREE.Texture ? (background.image as HTMLImageElement) : null
+  if (look.showSurface && background instanceof THREE.Color) {
+    ctx.fillStyle = `#${background.getHexString()}`
+  } else if (look.backgroundType === 'gradient') {
+    const { from, to, angle } = { ...PREVIEW_GRADIENT, ...look.backgroundGradient }
+    // CSS angles: 0° points up, 90° right; the line is long enough to reach the corners
+    const rad = (angle * Math.PI) / 180
+    const dx = Math.sin(rad)
+    const dy = -Math.cos(rad)
+    const half = (Math.abs(dx) * w + Math.abs(dy) * height) / 2
+    const line = ctx.createLinearGradient(width / 2 - dx * half, height / 2 - dy * half, width / 2 + dx * half, height / 2 + dy * half)
+    line.addColorStop(0, from)
+    line.addColorStop(1, to)
+    ctx.fillStyle = line
+  } else if (look.backgroundType === 'image' && picture?.naturalWidth) {
+    // As CSS `cover`: fill the window (and a frame wider than it), keep the proportions, crop what sticks out
+    const scale = Math.max(w / picture.naturalWidth, width / picture.naturalWidth, height / picture.naturalHeight)
+    const pw = picture.naturalWidth * scale
+    const ph = picture.naturalHeight * scale
+    ctx.drawImage(picture, (width - pw) / 2, (height - ph) / 2, pw, ph)
+    return
+  } else {
+    // Also stands in for an image that is missing or still loading
+    ctx.fillStyle = look.backgroundColor
+  }
+  ctx.fillRect(0, 0, width, height)
 }
 
 /** Vignette and grain go on the finished frame, so they reach the background too. */
-function paintFinish(ctx: CanvasRenderingContext2D, width: number, height: number, vignette: number, grain: number, noise: Float32Array | null) {
+function paintVignette(ctx: CanvasRenderingContext2D, width: number, height: number, vignette: number) {
   if (vignette > 0) {
     const r = Math.hypot(width, height) / 2
     const shade = ctx.createRadialGradient(width / 2, height / 2, r * 0.55, width / 2, height / 2, r)
@@ -316,22 +451,25 @@ function paintFinish(ctx: CanvasRenderingContext2D, width: number, height: numbe
     ctx.fillStyle = shade
     ctx.fillRect(0, 0, width, height)
   }
-  if (grain > 0 && noise) {
-    // Even noise added to every pixel; strength matched to Ultramock's Grain (measured noise at 0.3)
-    const img = ctx.getImageData(0, 0, width, height)
-    const data = img.data
-    const amount = grain * 105
-    // A new start each frame keeps grain alive in video
-    let n = Math.floor(Math.random() * noise.length)
-    for (let i = 0; i < data.length; i += 4) {
-      const v = noise[n] * amount
-      n = n + 1 === noise.length ? 0 : n + 1
-      data[i] += v
-      data[i + 1] += v
-      data[i + 2] += v
-    }
-    ctx.putImageData(img, 0, 0)
+}
+
+// Even noise added to every pixel; strength matched to Ultramock's Grain (measured noise at 0.3)
+const GRAIN_STRENGTH = 105
+
+function paintGrain(ctx: CanvasRenderingContext2D, width: number, height: number, grain: number, noise: Float32Array) {
+  const img = ctx.getImageData(0, 0, width, height)
+  const data = img.data
+  const amount = grain * GRAIN_STRENGTH
+  // A new start each frame keeps grain alive in video
+  let n = Math.floor(Math.random() * noise.length)
+  for (let i = 0; i < data.length; i += 4) {
+    const v = noise[n] * amount
+    n = n + 1 === noise.length ? 0 : n + 1
+    data[i] += v
+    data[i + 1] += v
+    data[i + 2] += v
   }
+  ctx.putImageData(img, 0, 0)
 }
 
 /** How dark the vignette's corners get; the preview's CSS overlay uses the same value. */
@@ -341,7 +479,7 @@ export function vignetteAlpha(vignette: number) {
 
 export function endFrames() {
   if (!session) return
-  const { root, saved, composer } = session
+  const { root, saved, composer, strips } = session
   const camera = root.camera as THREE.PerspectiveCamera
   camera.position.copy(saved.position)
   camera.quaternion.copy(saved.quaternion)
@@ -350,11 +488,128 @@ export function endFrames() {
   camera.aspect = saved.aspect
   camera.updateProjectionMatrix()
   composer.dispose()
+  strips?.dispose()
   root.gl.setPixelRatio(saved.pixelRatio)
   root.gl.setSize(root.size.width, root.size.height, false)
   root.setFrameloop(saved.frameloop)
   root.invalidate()
   session = null
+}
+
+const GRAIN_TILE = 512
+// Noise that changes on every frame is more than the video encoder can keep: it smooths the
+// grain away. Ten changes a second stay alive and keep the strength of a still.
+const GRAIN_HOLD_MS = 100
+
+/** The same noise as paintGrain, as two tiles the GPU can add and subtract while a recording runs. */
+function grainTiles(ctx: CanvasRenderingContext2D, noise: Float32Array) {
+  return [1, -1].map((sign) => {
+    const tile = document.createElement('canvas')
+    tile.width = tile.height = GRAIN_TILE
+    const tileCtx = tile.getContext('2d')!
+    const img = tileCtx.createImageData(GRAIN_TILE, GRAIN_TILE)
+    for (let i = 0; i < img.data.length; i += 4) {
+      // Full strength (0.5) fills the 0…255 range; globalAlpha scales it down
+      img.data.fill(Math.max(0, noise[(i / 4) % noise.length] * sign) * 510, i, i + 3)
+      img.data[i + 3] = 255
+    }
+    tileCtx.putImageData(img, 0, 0)
+    return ctx.createPattern(tile, 'repeat')!
+  })
+}
+
+function paintGrainTiles(ctx: CanvasRenderingContext2D, width: number, height: number, grain: number, [lighter, darker]: CanvasPattern[], shift: DOMMatrix, clear: CanvasRenderingContext2D | null) {
+  const add = (pattern: CanvasPattern) => {
+    pattern.setTransform(shift)
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.globalAlpha = Math.min(1, (grain * GRAIN_STRENGTH) / 510)
+    ctx.fillStyle = pattern
+    ctx.fillRect(0, 0, width, height)
+  }
+  // Against white, 'difference' turns the picture into its negative
+  const invert = () => {
+    ctx.globalCompositeOperation = 'difference'
+    ctx.globalAlpha = 1
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, width, height)
+  }
+  ctx.save()
+  // The tiles fill clear areas too. A copy of the frame cuts them out again; laying it over
+  // itself first makes soft edges solid, so cutting doesn't fade them twice.
+  if (clear) {
+    clear.canvas.width = width
+    clear.canvas.height = height
+    clear.drawImage(ctx.canvas, 0, 0)
+    for (let i = 0; i < 3; i++) ctx.drawImage(clear.canvas, 0, 0)
+  }
+  add(lighter)
+  // The canvas can only add light, so the darker half is added to the negative
+  invert()
+  add(darker)
+  invert()
+  if (clear) {
+    ctx.globalCompositeOperation = 'destination-in'
+    ctx.drawImage(clear.canvas, 0, 0)
+  }
+  ctx.restore()
+}
+
+let recording: {
+  ctx: CanvasRenderingContext2D
+  copy: CanvasRenderingContext2D
+  tiles: CanvasPattern[]
+  shift: DOMMatrix
+  shiftedAt: number
+  frameMs: number
+  nextAt: number
+  held: boolean
+} | null = null
+
+/** Starts a canvas that shows every drawn frame as an export would: background, vignette and grain included. */
+export function startRecordingCanvas(fps: number) {
+  const newCanvas = () => document.createElement('canvas').getContext('2d')!
+  const ctx = newCanvas()
+  recording = { ctx, copy: newCanvas(), tiles: grainTiles(ctx, grainNoise()), shift: new DOMMatrix(), shiftedAt: 0, frameMs: 1000 / fps, nextAt: 0, held: false }
+  // Left empty until the next frame is drawn: what the 3D canvas holds now is from before a clip rewound
+  const { width, height } = getScene!().gl.domElement
+  ctx.canvas.width = width
+  ctx.canvas.height = height
+  return ctx.canvas
+}
+
+/** While held, drawn frames are left out of the recording. */
+export function holdRecording(held: boolean) {
+  if (recording) recording.held = held
+}
+
+export function stopRecordingCanvas() {
+  recording = null
+}
+
+/** Copies the frame just drawn on the 3D canvas to the recording, if one is running. */
+export function paintRecording() {
+  if (!recording || recording.held || !getScene) return
+  const { ctx, copy, tiles, frameMs, nextAt } = recording
+  // Keep to the chosen frame rate on faster screens; a quarter frame of slack absorbs uneven timing
+  const now = performance.now()
+  if (now < nextAt - frameMs / 4) return
+  recording.nextAt = now > nextAt + frameMs ? now + frameMs : nextAt + frameMs
+  const root = getScene()
+  const look = useAppStore.getState()
+  const { width, height } = root.gl.domElement
+  if (ctx.canvas.width !== width || ctx.canvas.height !== height) {
+    ctx.canvas.width = width
+    ctx.canvas.height = height
+  }
+  paintFrame(ctx, root, look, width, height, root.size, () => ctx.drawImage(root.gl.domElement, 0, 0))
+  const grain = effectAmount(look, 'grain')
+  if (grain <= 0) return
+  if (now - recording.shiftedAt >= GRAIN_HOLD_MS) {
+    const step = () => Math.floor(Math.random() * GRAIN_TILE)
+    recording.shift = new DOMMatrix().translateSelf(step(), step())
+    recording.shiftedAt = now
+  }
+  paintGrainTiles(ctx, width, height, grain, tiles, recording.shift, look.backgroundType === 'transparent' ? copy : null)
 }
 
 /** One still of a shot, as base64. */
